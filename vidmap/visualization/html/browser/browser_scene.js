@@ -152,6 +152,7 @@ __RECONSTRUCTION_SCRIPT__
     let imageDirectory = null;
     let estimatedFrustaPositions = new Float32Array();
     let estimatedPathPositions = new Float32Array();
+    let estimatedFramesTrajectory = null;
     let loopClosureSharedPoints = new Float32Array();
     let loopClosureKeyframeIndices = new Uint32Array();
 
@@ -492,6 +493,18 @@ __RECONSTRUCTION_SCRIPT__
     }
 
     function updateFramePath(frameIndex) {
+      if (estimatedFramesTrajectory !== null) {
+        const frame = keyframeTimeline.frames[frameIndex];
+        const count = Math.max(0, ...frame.imageIndices.map(index =>
+          estimatedFramesTrajectory.segmentCountsByName[keyframeTimeline.names[index]] ?? 0));
+        const geometry = new THREE.LineSegmentsGeometry();
+        if (count > 0) geometry.setPositions(estimatedFramesTrajectory.segments.slice(0, count * 6));
+        estimatedPath.geometry.dispose();
+        estimatedPath.geometry = geometry;
+        estimatedPath.visible = count > 0 && document.getElementById("paths-toggle").checked;
+        invalidateSceneRender();
+        return;
+      }
       if (!keyframeTimeline.frames.some(frame => frame.cameraIds.length > 1)) {
         updatePathPrefix(estimatedPath, estimatedPathPositions, keyframeTimeline.frameImageOffsets[frameIndex + 1]);
         return;
@@ -879,7 +892,8 @@ __RECONSTRUCTION_SCRIPT__
       object.geometry = replacement;
       invalidateSceneRender();
     }
-    function replaceEstimatedGeometry(centers, frusta) {
+    function replaceEstimatedGeometry(centers, frusta, framesTrajectory = null) {
+      estimatedFramesTrajectory = framesTrajectory;
       estimatedPathPositions = centers;
       estimatedFrustaPositions = frusta;
       updateLoopClosureGeometry(Number(document.getElementById("keyframe-slider").value));

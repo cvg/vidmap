@@ -186,10 +186,48 @@ def _image_previews(model, images_dir: Path, panorama=None) -> dict[str, dict[st
     }
 
 
+def _frames_trajectory_payload(
+    reconstruction_dir: Path, frame_poses_path: Path, model_index: int
+) -> dict[str, object]:
+    """Dense paths for localized frames, separated by camera stream."""
+    import pycolmap
+
+    from vidmap.localization.frames import frame_timestamp
+
+    with np.load(frame_poses_path) as saved:
+        data = dict(saved)
+    sel = np.argsort(data["timestamps"], kind="stable")
+    previous, segments, end_times = {}, [], []
+    for i in sel:
+        stream = str(Path(str(data["names"][i])).parent)
+        if not data["success"][i] or data["model_index"][i] != model_index:
+            continue
+        pose = pycolmap.Rigid3d(pycolmap.Rotation3d(data["rotation_xyzw"][i]), data["translation"][i])
+        center = pose.inverse().translation
+        if stream in previous:
+            segments.extend([*previous[stream], *center])
+            end_times.append(data["timestamps"][i])
+        previous[stream] = center
+
+    rec = pycolmap.Reconstruction(reconstruction_dir)
+    key_times = {img.name: frame_timestamp(img.name) for img in rec.images.values() if img.has_pose}
+    counts = {name: int(np.searchsorted(end_times, time, side="right")) for name, time in key_times.items()}
+    if key_times:
+        last_time = max(key_times.values())
+        for name, time in key_times.items():
+            if time == last_time:
+                counts[name] = len(end_times)
+    return {
+        "segments": [round(float(x), 5) for x in segments],
+        "segmentCountsByName": counts,
+    }
+
+
 def _embedded_run_payload(
     run_dir: str | Path,
     *,
     images_dir: str | Path | None = None,
+    frame_poses: str | Path | None = None,
 ) -> dict[str, object]:
     """Package one normalized run for the browser's ordinary load path."""
     run = Path(run_dir).expanduser().resolve(strict=True)
@@ -240,10 +278,10 @@ def _embedded_run_payload(
     covariance = reconstruction / "visualization_cache" / "point_covariance_rank_v2.bin"
     if covariance.is_file():
         files["rec/visualization_cache/point_covariance_rank_v2.bin"] = _encoded_file(covariance)
-    return {
-        "files": files,
-        "imagePreviews": previews,
-    }
+    payload = {"files": files, "imagePreviews": previews}
+    if frame_poses is not None:
+        payload["estimatedFramesTrajectory"] = _frames_trajectory_payload(reconstruction, Path(frame_poses), 0)
+    return payload
 
 
 def write_embedded_viewer_html(
@@ -251,7 +289,8 @@ def write_embedded_viewer_html(
     output: str | Path,
     *,
     images_dir: str | Path | None = None,
+    frame_poses: str | Path | None = None,
 ) -> Path:
     """Write an embedded viewer that automatically loads one run."""
-    payload = _embedded_run_payload(run_dir, images_dir=images_dir)
+    payload = _embedded_run_payload(run_dir, images_dir=images_dir, frame_poses=frame_poses)
     return write_html(output, scene.render_viewer_html(embedded_run=payload))
