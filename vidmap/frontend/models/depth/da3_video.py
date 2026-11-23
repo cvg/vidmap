@@ -72,6 +72,7 @@ class Da3Video(torch.nn.Module):
     def forward_windows(self, windows, *, batch_size):
         outputs = self.model.infer_windows(
             [window["images"] for window in windows],
+            names=[window["name"] for window in windows],
             batch_size=batch_size,
             ref_view_strategy=self.conf.ref_view_strategy,
         )
