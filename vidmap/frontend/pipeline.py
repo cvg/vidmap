@@ -116,7 +116,7 @@ class Frontend:
         self.cache_dir = Path(cache_dir)
         self.outputs_dir = Path(sfm_outputs_dir)
         if not frontend_tag:
-            raise ValueError("frontend_tag must be the identity derived from the frontend config name")
+            raise ValueError("frontend_tag must name the frontend config's storage directory")
         self.frontend_tag = str(frontend_tag)
         self.namespace_cache_by_config = bool(namespace_cache_by_config)
         self.mapper_inputs_dir = (
