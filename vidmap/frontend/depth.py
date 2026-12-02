@@ -117,6 +117,7 @@ def _prepare_full_depth_cache(
         },
         ordered_inputs=inputs,
         payload_format="per-image-full-depth-v2",
+        payload_version=2,
         nonsemantic_config_fields=_RUNTIME_CONFIG_FIELDS,
     )
     prepare_incremental_cache(path, metadata, overwrite=overwrite)
@@ -423,6 +424,7 @@ class DepthEstimator:
             payload_format=(
                 "per-image-keypoint-depth-calibration" if self.calibration_enabled else "per-image-keypoint-depth"
             ),
+            payload_version=2,
             nonsemantic_config_fields=_RUNTIME_CONFIG_FIELDS,
         )
         depth_path = self.paths.depth_maps_path

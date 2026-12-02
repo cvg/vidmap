@@ -22,6 +22,7 @@ from vidmap.mapper.replay.cache import ReplayCache
 from vidmap.mapper.stages.global_positioning.problem import TemporalAccelerationPrior
 from vidmap.utils.multiview_geometry import point_has_positive_depth
 from vidmap.utils.profiling import log_memory, record_timing, sync_time
+from vidmap.utils.seeding import BA_TRIANGULATION, next_colmap_seed, numpy_generator
 
 from .options import build_bundle_adjustment_options
 from .problem import DepthObservationBatch, DepthScale, run_bundle_adjustment
@@ -146,6 +147,8 @@ class BundleAdjuster:
             self.observations,
         )
         self.triangulator_options = self.build_triangulator_options(self.options.triangulation)
+        # Retriangulation calls run in a fixed order; each call draws the next seed.
+        self.triangulation_seed_rng = numpy_generator(BA_TRIANGULATION)
 
     def build_triangulator_options(
         self,
@@ -624,15 +627,14 @@ class BundleAdjuster:
             max_reproj_error=self.options.multiply_errors * self.options.retriangulation_reproj_multiplier,
             min_tri_angle=triangulation.min_angle,
         )
+        options = deepcopy(self.triangulator_options)
+        options.random_seed = next_colmap_seed(self.triangulation_seed_rng)
         if max_error_multiplier > 1:
-            options = deepcopy(self.triangulator_options)
             options.create_max_angle_error *= max_error_multiplier
             options.continue_max_angle_error *= max_error_multiplier
             options.merge_max_reproj_error *= max_error_multiplier
             options.complete_max_reproj_error *= max_error_multiplier
             options.max_transitivity = triangulation.relaxed_max_transitivity
-        else:
-            options = self.triangulator_options
 
         retriangulated = self.retriangulate(options)
         completed = self.triangulator.complete_all_tracks(options)
