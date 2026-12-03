@@ -29,6 +29,66 @@ from .problem import DepthObservationBatch, DepthScale, run_bundle_adjustment
 logger = logging.getLogger(__name__)
 
 
+def gross_depth_outlier_keep_mask(
+    depths: np.ndarray,
+    projected_depths: np.ndarray,
+    stddevs: np.ndarray,
+    *,
+    log_scale: float,
+    threshold: float,
+) -> np.ndarray:
+    """Return True for depth priors that pass the final-BA gross outlier gate.
+
+    The gate whitens the log residual of the scaled prior, log(d * s) - log(projected), by the relative stddev
+    stddev / d, as the depth cost does. It does not clip: the depth cost uses the actual values, so a prior or a point
+    at depth <= 0 (or NaN) fails.
+    """
+    positive = (depths > 0) & (projected_depths > 0)
+    safe_depths = np.where(positive, depths, 1.0)
+    log_residual = np.abs(np.log(safe_depths) + log_scale - np.log(np.where(positive, projected_depths, 1.0)))
+    return positive & (log_residual < threshold * stddevs / safe_depths)
+
+
+def median_log_depth_scale(projected_depths: np.ndarray, observed_depths: np.ndarray) -> float | None:
+    """Return the median of log(projected / observed) over the points in front of the camera.
+
+    The depth cost ignores points behind the camera, so the estimate does too. None means that no point is in front
+    of the camera: the image then has no information about its scale. Observed depths must be positive."""
+    in_front = projected_depths > 0
+    if not np.any(in_front):
+        return None
+    return float(np.median(np.log(projected_depths[in_front] / observed_depths[in_front])))
+
+
+def whitened_log_depth_residuals(
+    depths: np.ndarray, projected_depths: np.ndarray, stddevs: np.ndarray, *, log_scale: float
+) -> np.ndarray:
+    """Return (log(d) + log_scale - log(projected)) / (stddev / d) for priors where both depths are positive.
+
+    This is the residual the depth cost whitens, with the opposite sign. With log_scale = 0 it is the original
+    input of the truncation multiplier T."""
+    mask = (depths > 0) & (projected_depths > 0)
+    log_stddevs = np.clip(stddevs[mask] / depths[mask], 1e-6, None)
+    log_distances = np.log(depths[mask]) + log_scale - np.log(projected_depths[mask])
+    return log_distances / log_stddevs
+
+
+def depth_cutoff_keep_mask(
+    depths: np.ndarray,
+    projected_depths: np.ndarray,
+    stddevs: np.ndarray,
+    *,
+    log_scale: float,
+    param_multiplier: float,
+    depth_cutoff: float,
+) -> np.ndarray:
+    """Return True for depth priors inside the cutoff band, |log(d) + log_scale - log(projected)| below
+    depth_cutoff * param_multiplier * stddev / d. With log_scale = 0 this is the original expression."""
+    log_residual = np.abs(np.log(depths.clip(1e-6, None)) + log_scale - np.log(projected_depths.clip(1e-6, None)))
+    cauchy_scales = param_multiplier * stddevs / depths.clip(1e-6, None)
+    return log_residual < depth_cutoff * cauchy_scales
+
+
 @dataclass(frozen=True, kw_only=True)
 class Point3DTable:
     """Every point of one reconstruction snapshot, kept in reconstruction order.
@@ -397,12 +457,15 @@ class BundleAdjuster:
                 self.reconstruction.cameras[image.camera_id],
                 points.xyz[points.indices(point3D_ids)],
             )[1]
-            mask = (depth_priors > 0) & (projected_depths > 0)
-            if mask.sum() == 0:
+            residuals = whitened_log_depth_residuals(
+                depth_priors,
+                projected_depths,
+                stddevs,
+                log_scale=self.log_depth_scales.get(image_id, 0.0),
+            )
+            if residuals.size == 0:
                 continue
-            log_stddevs = np.clip(stddevs[mask] / depth_priors[mask], 1e-6, None)
-            log_distances = np.log(depth_priors[mask]) - np.log(projected_depths[mask])
-            whitened_residuals.append(log_distances / log_stddevs)
+            whitened_residuals.append(residuals)
 
         if not whitened_residuals:
             return 1.0
@@ -475,6 +538,7 @@ class BundleAdjuster:
 
         depth_batches = []
         depth_scales = []
+        mask_counts = {"priors": 0, "gross_outlier_gate": 0, "cutoff": 0}
         observed_frames = set()
         small_angle_ids = self.small_triangulation_angle_ids(depth_options.risky_triangulation_angle_deg)
         for image_id in optimized_image_ids:
@@ -500,17 +564,30 @@ class BundleAdjuster:
             risky_mask = risky_track_lengths | risky_angles
 
             mask = depths > 0
+            mask_counts["priors"] += int(np.sum(mask))
+            log_scale = self.log_depth_scales.get(image_id, 0.0)
             variances = np.asarray(solve_image.depth_stddevs)[point2D_indices] ** 2
             if policy.gross_outliers:
-                whitened = (
-                    np.abs(np.log(depths).clip(1e-6, None) - np.log(projected_depths).clip(1e-6, None))
-                    / variances**0.5
+                before = int(np.sum(mask))
+                mask *= gross_depth_outlier_keep_mask(
+                    depths,
+                    projected_depths,
+                    variances**0.5,
+                    log_scale=log_scale,
+                    threshold=depth_options.gross_outlier_threshold,
                 )
-                mask *= whitened < 2
+                mask_counts["gross_outlier_gate"] += before - int(np.sum(mask))
             if depth_cutoff > 0 and param_multiplier > 0:
-                log_residual = np.abs(np.log(depths.clip(1e-6, None)) - np.log(projected_depths.clip(1e-6, None)))
-                cauchy_scales = param_multiplier * variances**0.5 / depths.clip(1e-6, None)
-                mask *= log_residual < depth_cutoff * cauchy_scales
+                before = int(np.sum(mask))
+                mask *= depth_cutoff_keep_mask(
+                    depths,
+                    projected_depths,
+                    variances**0.5,
+                    log_scale=log_scale,
+                    param_multiplier=param_multiplier,
+                    depth_cutoff=depth_cutoff,
+                )
+                mask_counts["cutoff"] += before - int(np.sum(mask))
             if np.sum(mask) == 0:
                 logger.debug("No valid points for depth regularization in image %d", image_id)
                 continue
@@ -547,6 +624,12 @@ class BundleAdjuster:
                 )
             )
 
+        logger.debug(
+            "Depth priors: %d with depth > 0, %d removed by the gross outlier gate, %d by the cutoff",
+            mask_counts["priors"],
+            mask_counts["gross_outlier_gate"],
+            mask_counts["cutoff"],
+        )
         logger.debug("Solving bundle-adjustment problem")
         playback_sink = None
         playback_options = SolverPlaybackOptions()
@@ -614,8 +697,21 @@ class BundleAdjuster:
             points3D = points.xyz[points.indices(point3D_ids)]
             projected_depths = (image.cam_from_world() * points3D)[:, -1][mask]
             observed_depths = observed_depths[mask]
-            proposed = np.median(np.log(projected_depths.clip(1e-6, None) / observed_depths.clip(1e-6, None)))
-            log_depth_scales[image_id] = float(proposed)
+            log_depth_scales[image_id] = median_log_depth_scale(projected_depths, observed_depths)
+        # An image whose points all project behind the camera has no scale estimate of its own. It keeps an entry,
+        # because the solve needs one for every image with depth priors: the median scale of the other images, which
+        # monocular depth roughly shares across frames, else the image's previous scale, else 0.
+        unknown = [image_id for image_id, value in log_depth_scales.items() if value is None]
+        if unknown:
+            known = [value for value in log_depth_scales.values() if value is not None]
+            previous = getattr(self, "log_depth_scales", None) or {}
+            for image_id in unknown:
+                log_depth_scales[image_id] = float(np.median(known)) if known else previous.get(image_id, 0.0)
+            logger.debug(
+                "%d images have every point behind the camera; their depth scales come from %s",
+                len(unknown),
+                "the other images" if known else "their previous scales, else 0",
+            )
         return log_depth_scales
 
     def reset_and_retriangulate(self, *, max_error_multiplier: float) -> dict:

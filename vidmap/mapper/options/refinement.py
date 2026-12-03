@@ -32,6 +32,10 @@ class BADepthOptions:
     cutoff_cauchy_scales: int = 0
     reg_loss_name: DepthLossName = "cauchy"
     scale_std: float = 1.0
+    # Threshold of the gross outlier gate of the final BA, which keeps a prior when
+    # |log(d) + log(s_i) - log(projected)| < gross_outlier_threshold * stddev / d, the residual and whitening of the
+    # depth cost. With the default multipliers, the final cutoff is tighter than this gate unless T > 8.
+    gross_outlier_threshold: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 2.0
     target_stddev_multiplier: float = 1.0
     scale_reg_loss_name: ScaleLossName = "soft_l1"
     risky_track_length_threshold: Annotated[int, Field(gt=0)] = 3
