@@ -654,16 +654,31 @@ class BundleAdjuster:
             self.small_triangulation_angle_ids(self.options.triangulation.min_angle),
         )
         count = 0
+        dropped = 0
+        skipped_depth = 0
+        skipped_scale = 0
         for point3D_id in point3D_ids[risky_mask]:
             point3D = self.reconstruction.points3D[point3D_id]
             image_ids = [element.image_id for element in point3D.track.elements]
             point2D_indices = [element.point2D_idx for element in point3D.track.elements]
             cameras_from_world = [self.reconstruction.images[image_id].cam_from_world() for image_id in image_ids]
+            # The point is always deleted, and re-added only if an image in its track can lift it.
             self.observations.delete_point3D(point3D_id)
+            lifted = False
             for lift_index, image_id in enumerate(image_ids):
                 lift_image = self.solve_state.image_data(image_id)
                 point2D_index = point2D_indices[lift_index]
                 if not lift_image.depth_validity[point2D_index]:
+                    continue
+                # A depth that is not positive (zero, negative or NaN) would put the point on or behind the camera
+                # centre, or at NaN.
+                if not lift_image.depth_values[point2D_index] > 0:
+                    skipped_depth += 1
+                    continue
+                # An image is missing from log_depth_scales when the most recent scale estimate found no valid depth
+                # in it. Its scale is unknown, and with free scales it can be far from 1, so it cannot lift the point.
+                if image_id not in self.log_depth_scales:
+                    skipped_scale += 1
                     continue
                 xy = self.reconstruction.image(image_id).point2D(point2D_index).xy
                 depth = lift_image.depth_values[point2D_index] * np.exp(self.log_depth_scales[image_id])
@@ -685,6 +700,15 @@ class BundleAdjuster:
                         track.add_element(candidate_image_id, candidate_point2D_index)
                 self.observations.add_point3D(xyz[0], track)
                 count += 1
+                lifted = True
                 break
-        logger.debug("Lifted %d points", count)
+            if not lifted:
+                dropped += 1
+        logger.debug("Lifted %d points, dropped %d risky points that no image could lift", count, dropped)
+        if skipped_depth or skipped_scale:
+            logger.info(
+                "Skipped %d lifts from a depth that is not positive and %d from images without a depth scale",
+                skipped_depth,
+                skipped_scale,
+            )
         return output
