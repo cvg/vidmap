@@ -7,18 +7,19 @@ def names_to_pair(name0, name1, separator="/"):
     return separator.join((name0.replace("/", "-"), name1.replace("/", "-")))
 
 
-def parse_image_list(path):
+def parse_image_list(path, *, quiet=False):
     images = []
     with open(path) as f:
         for line in f:
-            line = line.strip("\n")
+            line = line.strip()
             if len(line) == 0 or line[0] == "#":
                 continue
             name, *_ = line.split()
             images.append(name)
 
     assert len(images) > 0
-    print(f"Imported {len(images)} images from {path.name}")
+    if not quiet:
+        print(f"Imported {len(images)} images from {path.name}")
     return images
 
 

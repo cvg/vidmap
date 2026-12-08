@@ -210,7 +210,8 @@ def _frames_trajectory_payload(
         previous[stream] = center
 
     rec = pycolmap.Reconstruction(reconstruction_dir)
-    key_times = {img.name: frame_timestamp(img.name) for img in rec.images.values() if img.has_pose}
+    scale = float(data["timestamp_scale"]) if "timestamp_scale" in data else 1.0
+    key_times = {img.name: frame_timestamp(img.name, scale) for img in rec.images.values() if img.has_pose}
     counts = {name: int(np.searchsorted(end_times, time, side="right")) for name, time in key_times.items()}
     if key_times:
         last_time = max(key_times.values())

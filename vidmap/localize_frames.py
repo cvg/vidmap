@@ -26,13 +26,13 @@ def _frames_dir(run_dir: Path) -> Path:
     return root
 
 
-def leave_one_out_errors(result, models) -> dict[str, float]:
+def leave_one_out_errors(result, models, timestamp_scale: float = 1.0) -> dict[str, float]:
     """Compare leave-one-out poses of keyframes to their bundle-adjusted poses."""
     import pycolmap
 
     from vidmap.localization.frames import collect_keyframes
 
-    keyframes = {k.name: k for k in collect_keyframes(models)}
+    keyframes = {k.name: k for k in collect_keyframes(models, timestamp_scale)}
     ba = {name: k.cam_from_world for name, k in keyframes.items()}
     rot, pos, focal = [], [], []
     for i, name in enumerate(result.names):
@@ -67,8 +67,20 @@ def main(argv=None) -> int:
         type=Path,
         help="Image root matching reconstruction names; defaults to the run's recorded input",
     )
-    parser.add_argument("--output", type=Path, help="Defaults to <run-dir>/frame_poses_<fps>fps.npz")
-    parser.add_argument("--fps", type=float, default=20.0)
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="Extended COLMAP reconstruction directory (default: <run-dir>/rec-localized)",
+    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--frames", type=Path, help="Text file with one image name per line")
+    selection.add_argument("--fps", type=float, default=20.0, help="Sampling rate in Hz (0 = all frames)")
+    parser.add_argument(
+        "--timestamp-unit",
+        choices=("seconds", "milliseconds", "microseconds", "nanoseconds"),
+        default="seconds",
+        help="Unit of numeric image filenames",
+    )
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--num-refs", type=int, default=1)
     parser.add_argument("--max-error-px", type=float, default=8.0)
@@ -79,15 +91,25 @@ def main(argv=None) -> int:
     parser.add_argument("--coarse-only", action="store_true", help="Skip the RoMaV2 refiners (faster, less accurate).")
     parser.add_argument("--fixed-focal", action="store_true", help="Do not refine the focal length per frame.")
     args = parser.parse_args(argv)
+    if args.frames is not None and args.leave_one_out:
+        parser.error("--frames and --leave-one-out select different queries")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
     from vidmap.mapper.runtime import load_pycolmap_runtime
 
     load_pycolmap_runtime()
-    from vidmap.localization.frames import FrameLocalizationOptions, FrameLocalizer, load_reconstructions
+    from vidmap.localization.frames import (
+        FrameLocalizationOptions,
+        FrameLocalizer,
+        load_reconstructions,
+        write_localized_reconstructions,
+    )
+    from vidmap.utils.parsers import parse_image_list
 
+    scales = {"seconds": 1.0, "milliseconds": 1e-3, "microseconds": 1e-6, "nanoseconds": 1e-9}
     options = FrameLocalizationOptions(
-        fps=args.fps,
+        fps=0.0 if args.frames is not None else args.fps,
+        timestamp_scale=scales[args.timestamp_unit],
         batch_size=args.batch_size,
         num_reference_keyframes=args.num_refs,
         max_error_px=args.max_error_px,
@@ -104,18 +126,23 @@ def main(argv=None) -> int:
     run_dir = args.run_dir
     models = load_reconstructions(args.rec_dir or run_dir / "rec")
     frames_dir = args.frames_dir or _frames_dir(run_dir)
+    output = args.output_dir or run_dir / ("localization-validation" if args.leave_one_out else "rec-localized")
+    if output.exists():
+        raise FileExistsError(f"Output already exists: {output}; choose a new --output-dir")
+    query_names = None if args.frames is None else parse_image_list(args.frames, quiet=True)
     t0 = time.perf_counter()
     localizer = FrameLocalizer(options)
     model_load_s = time.perf_counter() - t0
     torch.cuda.reset_peak_memory_stats()
-    result = localizer.localize(models, frames_dir, leave_one_out=args.leave_one_out)
+    result = localizer.localize(models, frames_dir, query_names=query_names, leave_one_out=args.leave_one_out)
     result.timings["model_load"] = model_load_s
     result.timings["peak_gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 1e9
 
-    tag = "loo" if args.leave_one_out else f"{args.fps:g}fps"
-    tag += "_coarse" if args.coarse_only else ""
-    output = args.output or run_dir / f"frame_poses_{tag}_b{args.batch_size}_r{args.num_refs}.npz"
-    result.save(output)
+    if args.leave_one_out:
+        output.mkdir(parents=True)
+    else:
+        write_localized_reconstructions(models, result, output)
+    result.save(output / "frame_poses.npz")
     summary = {
         "options": asdict(options),
         "num_queries": len(result.names),
@@ -133,8 +160,8 @@ def main(argv=None) -> int:
     matched = int((~result.is_keyframe).sum())
     summary["matched_frames_per_second"] = matched / result.timings["total"] if result.timings.get("total") else 0.0
     if args.leave_one_out:
-        summary["leave_one_out"] = leave_one_out_errors(result, models)
-    output.with_suffix(".json").write_text(json.dumps(summary, indent=2))
+        summary["leave_one_out"] = leave_one_out_errors(result, models, options.timestamp_scale)
+    (output / "localization.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))
     return 0
 

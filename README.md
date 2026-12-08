@@ -107,6 +107,22 @@ under `$OUTPUT_DIR`.
 See [files and folders](docs/files.md) for image layouts, frame associations,
 configuration files and run artifacts.
 
+<details>
+<summary>[Register and evaluate additional frames - click to expand]</summary>
+
+Register additional frames against an existing reconstruction into `rec-localized/` (`rec/` is unchanged), then evaluate on any frame list:
+
+```bash
+python -m vidmap.localize_frames --run-dir "$OUTPUT_DIR" --frames register.txt
+python -m vidmap.evaluate_results \
+  --rec-dir "$OUTPUT_DIR/rec-localized" --gt-dir /path/to/ground_truth/rec \
+  --frames evaluate.txt
+```
+
+Lists contain one image path per line (e.g. `cam0/12.345.jpg`). Use `--fps 0` to register all frames (or `--fps <Hz>`, with `--timestamp-unit` if filenames are not in seconds), and `--fixed-focal` to keep the reconstruction's intrinsics fixed.
+
+</details>
+
 ### Camera rigs, panoramas, and fisheye
 
 | Input | Uncalibrated mono | Calibrated mono | Uncalibrated rig | Calibrated rig |

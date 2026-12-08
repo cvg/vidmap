@@ -15,6 +15,7 @@ import time
 from bisect import bisect_left
 from collections import OrderedDict, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +32,7 @@ _PREPARED_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".tif", ".tiff", 
 @dataclass(frozen=True)
 class FrameLocalizationOptions:
     fps: float = 20.0
+    timestamp_scale: float = 1.0  # Filename timestamps to seconds.
     batch_size: int = 8
     resolution: int = 560
     # Candidate references are the keyframes immediately before/after the frame. With 1, the nearest is matched
@@ -77,6 +79,8 @@ class FrameLocalizationResult:
     num_inliers: np.ndarray
     reference_names: list[str]
     timings: dict[str, float] = field(default_factory=dict)
+    timestamp_scale: float = 1.0
+    cameras: list[pycolmap.Camera | None] = field(default_factory=list)
 
     def save(self, path: str | Path) -> None:
         path = Path(path)
@@ -85,6 +89,7 @@ class FrameLocalizationResult:
             path,
             names=np.array(self.names),
             timestamps=self.timestamps,
+            timestamp_scale=self.timestamp_scale,
             success=self.success,
             is_keyframe=self.is_keyframe,
             model_index=self.model_index,
@@ -122,11 +127,11 @@ def _parse_numeric_timestamp(name: str) -> float | None:
     return None
 
 
-def frame_timestamp(name: str) -> float:
+def frame_timestamp(name: str, scale: float = 1.0) -> float:
     value = _parse_numeric_timestamp(name)
     if value is None:
         raise ValueError(f"Image name does not contain a finite timestamp: {name!r}")
-    return value
+    return value * scale
 
 
 def load_reconstructions(rec_dir: str | Path) -> list[pycolmap.Reconstruction]:
@@ -139,7 +144,7 @@ def load_reconstructions(rec_dir: str | Path) -> list[pycolmap.Reconstruction]:
     return [pycolmap.Reconstruction(str(p)) for p in subs]
 
 
-def collect_keyframes(models: list[pycolmap.Reconstruction]) -> list[_Keyframe]:
+def collect_keyframes(models: list[pycolmap.Reconstruction], timestamp_scale: float = 1.0) -> list[_Keyframe]:
     keyframes = []
     for model_index, rec in enumerate(models):
         for image in rec.images.values():
@@ -156,7 +161,7 @@ def collect_keyframes(models: list[pycolmap.Reconstruction]) -> list[_Keyframe]:
             keyframes.append(
                 _Keyframe(
                     name=image.name,
-                    timestamp=frame_timestamp(image.name),
+                    timestamp=frame_timestamp(image.name, timestamp_scale),
                     model_index=model_index,
                     camera=rec.cameras[image.camera_id],
                     cam_from_world=image.cam_from_world(),
@@ -168,27 +173,30 @@ def collect_keyframes(models: list[pycolmap.Reconstruction]) -> list[_Keyframe]:
     return keyframes
 
 
-def subsample_frames(names: list[str], fps: float) -> list[str]:
+def subsample_frames(names: list[str], fps: float, timestamp_scale: float = 1.0) -> list[str]:
     """Pick the closest frame to each sampling tick independently in each camera stream."""
     streams = defaultdict(list)
     for name in names:
         streams[Path(name).parent].append(name)
     selected = []
     for stream in streams.values():
-        selected.extend(_subsample_stream(stream, fps))
-    return sorted(selected, key=lambda name: (frame_timestamp(name), name))
+        selected.extend(_subsample_stream(stream, fps, timestamp_scale))
+    return sorted(selected, key=lambda name: (frame_timestamp(name, timestamp_scale), name))
 
 
-def _subsample_stream(names: list[str], fps: float) -> list[str]:
+def _subsample_stream(names: list[str], fps: float, timestamp_scale: float) -> list[str]:
     if not names:
         return []
-    times = np.array([frame_timestamp(n) for n in names])
+    times = np.array([frame_timestamp(n, timestamp_scale) for n in names])
     order = np.argsort(times)
     names = [names[i] for i in order]
     times = times[order]
     if fps <= 0 or len(names) <= 1:
         return names
-    ticks = np.arange(times[0], times[-1] + 1e-9, 1.0 / fps)
+    span = float(times[-1] - times[0])
+    if span * fps > max(len(names) * 100, 1_000_000):
+        raise ValueError("Timestamp span is too large for --fps; set --timestamp-unit")
+    ticks = times[0] + np.arange(0.0, span + 1e-9, 1.0 / fps)
     idx = np.clip(np.searchsorted(times, ticks), 1, len(times) - 1)
     idx = np.where(np.abs(times[idx - 1] - ticks) <= np.abs(times[idx] - ticks), idx - 1, idx)
     return [names[i] for i in sorted(set(idx.tolist()))]
@@ -206,6 +214,53 @@ def bracketing_keyframes(
         hi += 1
     candidates = [i for i in (lo, hi) if 0 <= i < len(keyframes)]
     return sorted(candidates, key=lambda i: abs(key_times[i] - timestamp))
+
+
+def write_localized_reconstructions(
+    models: list[pycolmap.Reconstruction],
+    result: FrameLocalizationResult,
+    output_dir: str | Path,
+) -> list[Path]:
+    """Write extended COLMAP model(s) with newly localized frames without modifying the source models."""
+    output = Path(output_dir)
+    if output.exists():
+        raise FileExistsError(output)
+    extended = [pycolmap.Reconstruction(model) for model in models]
+    existing_names = [{image.name for image in model.images.values()} for model in extended]
+    next_cam_id = [max([*model.cameras, *model.rigs], default=0) + 1 for model in extended]
+    next_img_id = [max([*model.images, *model.frames], default=0) + 1 for model in extended]
+    cam_cache: list[dict[tuple, int]] = [{} for _ in extended]
+
+    for i, name in enumerate(result.names):
+        if not result.success[i]:
+            continue
+        m = int(result.model_index[i])
+        if name in existing_names[m]:
+            continue
+        model = extended[m]
+        camera = result.cameras[i]
+        sig = (int(camera.model), int(camera.width), int(camera.height), tuple(np.asarray(camera.params, float)))
+        if sig in cam_cache[m]:
+            cam_id = cam_cache[m][sig]
+        else:
+            cam_id = next_cam_id[m]
+            next_cam_id[m] += 1
+            copied = deepcopy(camera)
+            copied.camera_id = cam_id
+            model.add_camera_with_trivial_rig(copied)
+            cam_cache[m][sig] = cam_id
+        pose = pycolmap.Rigid3d(pycolmap.Rotation3d(result.rotation_xyzw[i]), result.translation[i])
+        image_id = next_img_id[m]
+        next_img_id[m] += 1
+        model.add_image_with_trivial_frame(pycolmap.Image(name=name, camera_id=cam_id, image_id=image_id), pose)
+        existing_names[m].add(name)
+
+    output.mkdir(parents=True)
+    paths = [output] if len(extended) == 1 else [output / str(i) for i in range(len(extended))]
+    for model, path in zip(extended, paths, strict=True):
+        path.mkdir(exist_ok=True)
+        model.write(path)
+    return paths
 
 
 class _Timer:
@@ -300,7 +355,7 @@ class FrameLocalizer:
         t_start = time.perf_counter()
 
         t0 = time.perf_counter()
-        keyframes = collect_keyframes(models)
+        keyframes = collect_keyframes(models, opts.timestamp_scale)
         key_by_name = {k.name: i for i, k in enumerate(keyframes)}
         streams = defaultdict(list)
         for i, kf in enumerate(keyframes):
@@ -312,18 +367,21 @@ class FrameLocalizer:
         if leave_one_out:
             query_names = [k.name for k in keyframes]
         elif query_names is None:
+            known_streams = {Path(k.name).parent for k in keyframes}
             all_names = sorted(
                 p.relative_to(frames_dir).as_posix()
-                for p in frames_dir.rglob("*")
+                for stream in known_streams
+                for p in (frames_dir / stream).iterdir()
                 if p.is_file() and p.suffix.lower() in (".jpg", ".png", ".jpeg")
             )
-            query_names = subsample_frames(all_names, opts.fps)
+            query_names = subsample_frames(all_names, opts.fps, opts.timestamp_scale)
         timer.add("setup", time.perf_counter() - t0)
 
         n = len(query_names)
         res = FrameLocalizationResult(
             names=list(query_names),
-            timestamps=np.array([frame_timestamp(q) for q in query_names]),
+            timestamp_scale=opts.timestamp_scale,
+            timestamps=np.array([frame_timestamp(q, opts.timestamp_scale) for q in query_names]),
             success=np.zeros(n, bool),
             is_keyframe=np.zeros(n, bool),
             model_index=np.full(n, -1, int),
@@ -333,6 +391,7 @@ class FrameLocalizer:
             num_correspondences=np.zeros(n, int),
             num_inliers=np.zeros(n, int),
             reference_names=[""] * n,
+            cameras=[None] * n,
         )
 
         # Keyframes queried outside leave-one-out mode copy their BA pose; other frames get candidate references.
@@ -346,6 +405,7 @@ class FrameLocalizer:
                 res.translation[qi] = kf.cam_from_world.translation
                 res.focal_length[qi] = kf.camera.mean_focal_length()
                 res.reference_names[qi] = name
+                res.cameras[qi] = deepcopy(kf.camera)
                 continue
             exclude = name if leave_one_out else None
             stream = references.get(Path(name).parent)
@@ -389,6 +449,7 @@ class FrameLocalizer:
             res.rotation_xyzw[qi] = pose.rotation.quat
             res.translation[qi] = pose.translation
             res.num_inliers[qi] = int(result["num_inliers"])
+            res.cameras[qi] = deepcopy(camera)
         res.timings = dict(timer.totals, total=time.perf_counter() - t_start, num_retried=num_retried)
         return res
 
