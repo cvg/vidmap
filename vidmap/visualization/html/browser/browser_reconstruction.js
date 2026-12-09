@@ -115,6 +115,7 @@
         files: Object.fromEntries(entries),
         reconstructionHandle: options.reconstructionHandle ?? null,
         imagePreviews: options.imagePreviews ?? null,
+        estimatedFramesTrajectory: options.estimatedFramesTrajectory ?? null,
         localInput: options.localInput ?? null,
         covarianceCache: options.covarianceCache ?? null,
         framesFile: await optionalFile(getFile, "rec/frames.bin"),
@@ -192,6 +193,7 @@
       };
       return selectionFrom(getFile, {
         imagePreviews: payload.imagePreviews,
+        estimatedFramesTrajectory: payload.estimatedFramesTrajectory,
         covarianceCache,
         database: databaseEntry === undefined ? null : await decodedEmbeddedFile(databaseEntry, DATABASE_PATH),
         loopClosureMasks: masksEntry === undefined
@@ -781,7 +783,7 @@
           minimumTrackLengthLabel.textContent = "1 observation";
           setMinimumTrackLength(1);
           keyframeTimeline.pointOffsets = Array.from(loaded.points.pointOffsets);
-          replaceEstimatedGeometry(loaded.cameras.centers, loaded.cameras.frusta);
+          replaceEstimatedGeometry(loaded.cameras.centers, loaded.cameras.frusta, selection.estimatedFramesTrajectory);
           let loopClosureStatus;
           if (selection.database !== null) {
             setStatus("model loaded; validating loop-closure masks…");

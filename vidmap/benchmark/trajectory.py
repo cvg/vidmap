@@ -1,6 +1,7 @@
 import logging
 import math
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from dataclasses import field as dc_field
 
@@ -89,7 +90,7 @@ def windowed_ate_auc_fields(window_size, errors, thresholds):
     return {wate_auc_result_key(window_size, threshold): auc for threshold, auc in zip(thresholds, aucs, strict=True)}
 
 
-def _prepare_evaluation_pair(estimated, ground_truth, reference_from_gt=None):
+def _prepare_evaluation_pair(estimated, ground_truth, reference_from_gt=None, image_names=None):
     """Select cam0 for evaluation and match estimated image IDs to GT by name.
 
     Keep unposed GT images and GT images with missing estimates so the evaluator
@@ -100,9 +101,22 @@ def _prepare_evaluation_pair(estimated, ground_truth, reference_from_gt=None):
     }
     if not reference_ids:
         raise ValueError("Benchmark ground truth has no cam0 images")
+    if image_names is not None:
+        selected_names = set(image_names)
+        reference_ids = {
+            name: image_id
+            for name, image_id in reference_ids.items()
+            if name in selected_names and ground_truth.images[image_id].has_pose
+        }
+        if not reference_ids:
+            raise ValueError("No selected cam0 frames have supported ground truth")
     selected = []
     for reconstruction, rotate_gt in ((estimated, False), (ground_truth, reference_from_gt is not None)):
-        images = [image for image in reconstruction.images.values() if image.name.startswith("cam0/")]
+        images = [
+            image
+            for image in reconstruction.images.values()
+            if image.name.startswith("cam0/") and (image_names is None or image.name in reference_ids)
+        ]
         if (
             not rotate_gt
             and len(images) == reconstruction.num_images()
@@ -453,16 +467,18 @@ class AbsoluteTrajectoryEvaluator:
         estimated_reconstruction: pycolmap.Reconstruction,
         ground_truth_reconstruction: pycolmap.Reconstruction,
         align_in_place: bool = False,
+        image_names: Iterable[str] | None = None,
     ) -> AbsoluteTrajectoryResult:
         """Evaluate cam0, matching estimates to GT by image name.
 
         Return cam0 trajectories and ATE using the paper's two-pass alignment.
         With align_in_place, also align the full reconstruction for saving.
-        Otherwise, leave both input reconstructions unchanged.
+        Otherwise, leave both input reconstructions unchanged. With image_names,
+        align and score only those exact GT-supported cam0 frames without interpolation.
         """
         full_reconstruction = estimated_reconstruction
         estimated_reconstruction, ground_truth_reconstruction = _prepare_evaluation_pair(
-            estimated_reconstruction, ground_truth_reconstruction, self.reference_from_gt
+            estimated_reconstruction, ground_truth_reconstruction, self.reference_from_gt, image_names
         )
         if align_in_place:
             _align_reconstruction_for_evaluation(
@@ -476,12 +492,18 @@ class AbsoluteTrajectoryEvaluator:
             ground_truth_reconstruction,
             max_error=1,
         )
-        remap = remap_poses_to_timeline(
-            ground_truth_reconstruction,
-            estimated_reconstruction,
-            # Full-GT evaluation must retain missing estimates as failures.
-            prefer_exact_keyframes=True,
-        )
+        ground_truth = ground_truth_reconstruction
+        evaluation_reconstruction = estimated_reconstruction
+        if image_names is None:
+            remap = remap_poses_to_timeline(
+                ground_truth_reconstruction,
+                estimated_reconstruction,
+                # Full-GT evaluation must retain missing estimates as failures.
+                prefer_exact_keyframes=True,
+            )
+            evaluation_reconstruction = remap.reconstruction
+            if remap.target_subset is not None and not self.options.eval_on_full_gt_timeline:
+                ground_truth = remap.target_subset
         data = {
             "summary": {},
             "results": {},
@@ -491,12 +513,9 @@ class AbsoluteTrajectoryEvaluator:
             "success": False,
             "conf": asdict(self.options),
         }
-        ground_truth = ground_truth_reconstruction
-        if remap.target_subset is not None and not self.options.eval_on_full_gt_timeline:
-            ground_truth = remap.target_subset
         if ground_truth.num_reg_images() == 0:
             raise ValueError("No ground-truth-supported poses available for evaluation")
-        data |= self.evaluate_aligned_reconstructions(remap.reconstruction, ground_truth)
+        data |= self.evaluate_aligned_reconstructions(evaluation_reconstruction, ground_truth)
 
         data["results"]["scale"] = self.options.gt_scale
         data["success"] = True
