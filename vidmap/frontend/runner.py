@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from vidmap import depth_artifacts
 from vidmap.benchmark.results import FrontendResultStore
+from vidmap.configuration.names import frontend_storage_slug
 from vidmap.frontend.identity import FrontendIdentity
 from vidmap.frontend.pipeline import Frontend
 from vidmap.frontend.preparation.cameras import prepare_capture, resolve_camera_preparation
@@ -303,7 +304,7 @@ class FrontendRunner:
                         input_snapshot=input_snapshot,
                         reference_image_names=reference_image_names,
                         force_recompute=force_frontend,
-                        frontend_tag=identity.tag,
+                        frontend_tag=frontend_storage_slug(self.conf),
                         namespace_cache_by_config=True,
                         mapper_inputs_dir=results.resolved_mapper_inputs_dir(),
                         device=getattr(self.run_options, "device", None),

@@ -10,7 +10,7 @@ from vidmap.benchmark.trajectory import convert_numpy_scalars_to_builtin, window
 from vidmap.benchmark.trajectory_artifacts import write_trajectory_artifacts
 from vidmap.configuration.config import MappingRunSpec
 from vidmap.configuration.dump import mapping_config_files_match, validate_mapping_config_provenance
-from vidmap.configuration.names import benchmark_config_pair_slug, config_name_to_output_slug
+from vidmap.configuration.names import benchmark_config_pair_slug, frontend_storage_slug
 from vidmap.frontend.identity import FrontendIdentity
 from vidmap.mapper.inputs import MANIFEST_NAME, MapperInputs, validate_mapper_inputs_identity
 
@@ -95,7 +95,7 @@ class BenchmarkResultStore:
         if not isinstance(conf, MappingRunSpec):
             raise TypeError("Benchmark reconstruction outputs require a mapping config")
         if output_name is None:
-            conf_name = benchmark_config_pair_slug(frontend_conf.name, conf.name)
+            conf_name = benchmark_config_pair_slug(frontend_conf, conf.name)
         else:
             conf_name = str(output_name)
             if not conf_name or Path(conf_name).name != conf_name or "\\" in conf_name or conf_name in {".", ".."}:
@@ -125,7 +125,7 @@ class BenchmarkResultStore:
 
     @staticmethod
     def _resolved_frontend_slug(conf) -> str:
-        slug = config_name_to_output_slug(conf.name)
+        slug = frontend_storage_slug(conf)
         if not slug or slug in {".", ".."} or Path(slug).name != slug:
             raise ValueError(f"Benchmark frontend requires one safe config slug, got {slug!r}")
         return slug
@@ -158,7 +158,7 @@ class BenchmarkResultStore:
         if mapper_inputs is None:
             path = self.resolved_mapper_inputs_dir()
             raise FileNotFoundError(
-                f"Finalized mapper inputs are missing for frontend {identity.tag!r}: {path}. "
+                f"Finalized mapper inputs are missing for frontend {identity.config_name!r}: {path}. "
                 "Run python -m vidmap.run_for_benchmark --frontend-only with the corresponding frontend config first."
             )
         return mapper_inputs

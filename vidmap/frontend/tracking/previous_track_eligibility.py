@@ -8,6 +8,7 @@ import torch
 from vidmap.frontend.tracking.nms import get_nms_mask
 from vidmap.frontend.tracking.sampling import kde_blind, nn_sample_2d
 from vidmap.utils.keypoint_scaling import scale_keypoints
+from vidmap.utils.seeding import next_colmap_seed
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,8 @@ def select_previous_track_mask(
     scale_ratio,
     current_size,
     camera=None,
+    thinning_rng: np.random.Generator,
+    tvg_seed_rng: np.random.Generator,
 ):
     """Return the previous tracks eligible to extend into the current frame."""
     if previous_keypoints is None:
@@ -91,6 +94,9 @@ def select_previous_track_mask(
                         max_error=options.tvg_max_epipolar_error,
                         min_num_trials=ransac_kwargs["min_iterations"],
                         max_num_trials=options.tvg_max_iterations,
+                        # A fresh seed per estimate: hops test nearly the same tracks,
+                        # and one shared seed would repeat the same hypotheses.
+                        random_seed=next_colmap_seed(tvg_seed_rng),
                     ),
                 )
                 inlier_mask = (
@@ -126,7 +132,7 @@ def select_previous_track_mask(
         ).numpy()
         d_ext = density - 1.0  # remove self-contribution
         p_survive = np.exp(-options.density_thin_k * d_ext)
-        thin_keep = np.random.rand(len(density)) < p_survive
+        thin_keep = thinning_rng.random(len(density)) < p_survive
 
         # Apply thinning to base_mask
         survivor_indices = np.where(base_mask)[0]
