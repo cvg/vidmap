@@ -239,3 +239,27 @@ def test_selected_vgc_recipe_matches_explicit_native_control(normalize):
     ).calibrate()
     np.testing.assert_allclose(problem[0].camera(1).params, control[0].camera(1).params, rtol=1e-12, atol=1e-12)
     np.testing.assert_array_equal(prior[1], rows)
+
+
+@pytest.mark.parametrize("scale", [1e-160, 1e160])
+def test_calibrate_focal_lengths_is_invariant_to_fundamental_scale(scale):
+    control = focal_calibration_problem()
+    control[0].camera(1).params = np.array([800.0, 800.0, 320.0, 240.0])
+    scaled = focal_calibration_problem()
+    scaled[0].camera(1).params = np.array([800.0, 800.0, 320.0, 240.0])
+    pid = next(iter(scaled[1].edges))
+    pair = scaled[2].pair(pid)
+    pair.geometry.F = pair.geometry.F * scale
+    options = pycolmap.ViewGraphCalibrationOptions()
+    native.calibrate_focal_lengths(options, *control)
+    native.calibrate_focal_lengths(options, *scaled)
+    np.testing.assert_allclose(scaled[0].camera(1).params, control[0].camera(1).params, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(scaled[0].camera(1).params[:2], [500.0, 500.0], atol=1e-8)
+
+
+def test_calibrate_focal_lengths_skips_zero_fundamental():
+    problem = focal_calibration_problem()
+    pid = next(iter(problem[1].edges))
+    problem[2].pair(pid).geometry.F = np.zeros((3, 3))
+    options = pycolmap.ViewGraphCalibrationOptions()
+    assert native.calibrate_focal_lengths(options, *problem) == 0
