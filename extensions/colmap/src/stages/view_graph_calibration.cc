@@ -72,10 +72,18 @@ std::size_t CalibrateFocalLengths(
          pair.geometry.config != colmap::TwoViewGeometry::UNCALIBRATED)) {
       continue;
     }
+    const Eigen::Matrix3d& raw_F = *pair.geometry.F;
+    if (!raw_F.allFinite()) {
+      continue;
+    }
+    const double max_abs = raw_F.cwiseAbs().maxCoeff();
+    if (!(max_abs > 0.0)) {
+      continue;
+    }
     inputs.push_back({pair_id,
                       reconstruction.Image(id1).CameraId(),
                       reconstruction.Image(id2).CameraId(),
-                      *pair.geometry.F});
+                      (raw_F / max_abs).normalized()});
   }
 
   if (inputs.empty()) return 0;
