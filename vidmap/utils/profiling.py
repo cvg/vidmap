@@ -14,7 +14,7 @@ import torch
 
 def profiling_output_dir(conf, args, *, operation: str = "benchmark") -> Path:
     """Return the owned profiling artifact directory for one selected target."""
-    from vidmap.configuration.names import config_name_to_output_slug
+    from vidmap.configuration.names import DETERMINISTIC_SUFFIX, config_name_to_output_slug
 
     if hasattr(args, "name"):
         profile_name = args.name
@@ -23,6 +23,8 @@ def profiling_output_dir(conf, args, *, operation: str = "benchmark") -> Path:
         derived_name = config_name if operation == "frontend" else config_name_to_output_slug(config_name)
         custom_name = conf.name != derived_name
         profile_name = conf.name if custom_name else config_name.replace("/", "_")
+        if getattr(args, "deterministic_frontend", False):
+            profile_name += DETERMINISTIC_SUFFIX
     scene = conf.selection.scene[0] if conf.selection.scene else "default"
     testset = conf.selection.testset_id[0] if conf.selection.testset_id else "default"
     return Path("profiling") / operation / args.dataset / profile_name / scene / testset / conf.selection.mode

@@ -34,6 +34,14 @@ from vidmap.frontend.tracking.salient_keypoint_selection import SalientKeypointS
 from vidmap.frontend.tracking.sampling import nn_sample_2d
 from vidmap.frontend.tracking.sparse_track_history import SparseTrackHistory
 from vidmap.utils.keypoint_scaling import scale_keypoints, unscale_keypoints
+from vidmap.utils.seeding import (
+    TRACK_DENSITY_THINNING,
+    TRACK_NMS_SAMPLING,
+    TRACK_SALIENT_SAMPLING,
+    TRACK_TVG_RANSAC,
+    numpy_generator,
+    torch_generator,
+)
 
 _SALIENT_KEYPOINT_STD_PX = 2.0
 
@@ -80,7 +88,14 @@ class SparseTrackState:
             history_reach=max(self.scheduled_hops),
             max_keypoints=self.conf.max_kps,
         )
-        self.salient_keypoint_selector = SalientKeypointSelector(self.conf)
+        # One generator per sampling site for the whole tracking pass. Keyframes are
+        # processed in a fixed order, so each site consumes its stream repeatably.
+        self.nms_generator = torch_generator(TRACK_NMS_SAMPLING, device=device)
+        self.thinning_rng = numpy_generator(TRACK_DENSITY_THINNING)
+        self.tvg_seed_rng = numpy_generator(TRACK_TVG_RANSAC)
+        self.salient_keypoint_selector = SalientKeypointSelector(
+            self.conf, generator=torch_generator(TRACK_SALIENT_SAMPLING, device="cpu")
+        )
 
     def _propagated_covar_to_original_pixels_3(self, covar_2x2):
         covariance = np.stack(
@@ -205,7 +220,7 @@ class SparseTrackState:
             saved_survivors,
         )
 
-    def advance(self, *, kf_id, matches, certainty, covariance, salient_keypoints, dense_hops):
+    def advance(self, *, matches, certainty, covariance, salient_keypoints, dense_hops):
         """Advance one frame while preserving the established numerical operation order."""
         kps_prev_mask = select_previous_track_mask(
             matches,
@@ -217,10 +232,11 @@ class SparseTrackState:
             scale_ratio=self.scale_ratio,
             current_size=self.current_size,
             camera=self.camera,
+            thinning_rng=self.thinning_rng,
+            tvg_seed_rng=self.tvg_seed_rng,
         )
 
         source_keypoints, certainty_01, covariance_01, selected_salient_mask = self._select_source_keypoints(
-            kf_id=kf_id,
             certainty=certainty,
             covariance=covariance,
             salient_keypoints=salient_keypoints,
@@ -283,7 +299,7 @@ class SparseTrackState:
         )
         return transition
 
-    def _select_source_keypoints(self, *, kf_id, certainty, covariance, salient_keypoints, previous_mask):
+    def _select_source_keypoints(self, *, certainty, covariance, salient_keypoints, previous_mask):
         """Select continuing and new source keypoints for one transition."""
 
         keep_salient_mask = np.ones_like(salient_keypoints[..., 0], dtype=bool)
@@ -311,7 +327,6 @@ class SparseTrackState:
             check_existing_kps,
             occupied_count=(previous_mask.sum() if previous_mask is not None else 0),
             current_size=self.current_size,
-            kf_id=kf_id,
         )
         selected_salient = salient_keypoints[selected_salient_mask]
         if self.prev_keypoints is not None:
@@ -328,6 +343,7 @@ class SparseTrackState:
             self.conf.max_kps,
             bilinear=False,
             density_std=self.conf.effective_sampling_density_std,
+            generator=self.nms_generator,
         )
         certainty_01 = selected.certainty.cpu()
         covariance_01 = selected.covariance.cpu()

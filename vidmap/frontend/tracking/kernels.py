@@ -106,6 +106,8 @@ def select_keypoints_from_certainty(
     max_kps,
     bilinear=False,
     density_std=0.1,
+    *,
+    generator: torch.Generator,
 ):
     """
     Select keypoints from certainty map using probabilistic density sampling.
@@ -121,6 +123,7 @@ def select_keypoints_from_certainty(
         sample_thresh: Minimum certainty threshold for new keypoints
         max_kps: Maximum number of keypoints to select
         density_std: Density bandwidth in normalized image coordinates
+        generator: Generator on the device of ``certainty`` for keypoint sampling
     Returns:
         ref_kps_nms: Selected keypoint coordinates
         certainty_nms: Certainty scores for selected keypoints
@@ -140,6 +143,7 @@ def select_keypoints_from_certainty(
         queries[None] if queries is not None else None,
         num_corresp=max_kps,
         density_std=density_std,
+        generator=generator,
     ).cpu()
 
     if prev_keypoints is not None:

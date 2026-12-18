@@ -47,10 +47,34 @@ def config_name_to_output_slug(config_name: str) -> str:
     return "-".join(path.parts)
 
 
-def benchmark_config_pair_slug(frontend_name: str, mapping_name: str) -> str:
+DETERMINISTIC_SUFFIX = "-deterministic"
+
+
+def frontend_storage_slug(frontend_conf) -> str:
+    """Return the directory slug for a frontend config's caches and outputs.
+
+    A --deterministic_frontend run executes with other runtime settings, which
+    change its numbers, so its stage caches and mapper inputs have other
+    identities.
+    It gets its own directories so that it never replaces, or fails against, the
+    outputs of a default run of the same config.
+    """
+    slug = config_name_to_output_slug(frontend_conf.name)
+    if slug.endswith(DETERMINISTIC_SUFFIX):
+        # Otherwise config "foo/deterministic" and a deterministic run of "foo" would share directories.
+        raise ValueError(
+            f"Frontend config {frontend_conf.name!r} ends with the reserved suffix "
+            f"{DETERMINISTIC_SUFFIX!r}; rename it"
+        )
+    if frontend_conf.run.deterministic_frontend:
+        slug += DETERMINISTIC_SUFFIX
+    return slug
+
+
+def benchmark_config_pair_slug(frontend_conf, mapping_name: str) -> str:
     """Return the stable benchmark directory name for one explicit config pair."""
 
     mapping_component = str(mapping_name)
     if not mapping_component or Path(mapping_component).name != mapping_component or mapping_component in {".", ".."}:
         raise ValueError(f"Expected one safe resolved mapping name, got {mapping_name!r}")
-    return f"{config_name_to_output_slug(frontend_name)}_{mapping_component}"
+    return f"{frontend_storage_slug(frontend_conf)}_{mapping_component}"

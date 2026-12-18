@@ -83,6 +83,8 @@ def prop_tracker_nms(
     scales=None,
     num_corresp=2000,
     density_std=0.1,
+    *,
+    generator: torch.Generator,
 ):
     """
     Probabilistic NMS with blind density sampling (RoMAv2 style).
@@ -98,6 +100,7 @@ def prop_tracker_nms(
         scales: Scale factors if prev_keypoints need rescaling
         num_corresp: Target number of keypoints to return
         density_std: Density bandwidth in normalized image coordinates
+        generator: Generator on the device of ``scores`` for both sampling steps
     Returns:
         (N, 2) tensor of selected keypoint coordinates
     """
@@ -159,7 +162,7 @@ def prop_tracker_nms(
     total_expansion = min(expansion_factor * num_corresp, (confidence > 0).sum().item())
 
     if total_expansion > 0:
-        corresp_inds = torch.multinomial(confidence, total_expansion, replacement=False)
+        corresp_inds = torch.multinomial(confidence, total_expansion, replacement=False, generator=generator)
         sampled_matches = matches[corresp_inds]
         sampled_confidence = confidence[corresp_inds]
     else:
@@ -193,6 +196,7 @@ def prop_tracker_nms(
             p,
             num_samples=num_samples,
             replacement=False,
+            generator=generator,
         )
         # Final output & NMS
         final_coords = sampled_matches[balanced_samples]

@@ -6,6 +6,8 @@ import numpy as np
 import poselib
 import pycolmap
 
+from vidmap.utils.seeding import MAPPER_PAIR_RANSAC, colmap_seed
+
 MIN_MDRP_VALID_DEPTH_CORRESPONDENCES = 3
 
 
@@ -122,6 +124,8 @@ def estimate_relative_pose_for_pair(
             native_cameras[image2.camera_id],
             ransac_options,
             bundle_options,
+            # Pairs run on threads, so the seed comes from the pair, not a shared stream.
+            random_seed=colmap_seed(MAPPER_PAIR_RANSAC, image_pair_id),
         )
 
     camera_poselib1 = camera_poselib_cache[image1.camera_id]
@@ -154,7 +158,9 @@ def estimate_relative_pose_for_pair(
     return image_pair_id, result
 
 
-def _estimate_with_depthless_matches(points1, points2, depths1, depths2, valid, camera1, camera2, ransac, bundle):
+def _estimate_with_depthless_matches(
+    points1, points2, depths1, depths2, valid, camera1, camera2, ransac, bundle, *, random_seed
+):
     """Seed with depth when available, then refine all inliers in original pixels."""
     from vidmap.mapper.native.extension import native
     from vidmap.utils.camera_geometry import poselib_camera, undistorted_pixels
@@ -182,7 +188,9 @@ def _estimate_with_depthless_matches(points1, points2, depths1, depths2, valid, 
             points1,
             camera2,
             points2,
-            pycolmap.RANSACOptions(max_error=threshold, max_num_trials=ransac["max_iterations"]),
+            pycolmap.RANSACOptions(
+                max_error=threshold, max_num_trials=ransac["max_iterations"], random_seed=random_seed
+            ),
         )
         if result is None:
             return {"is_valid": False, "invalid_reason": "too_few_geometric_inliers"}

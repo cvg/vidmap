@@ -20,6 +20,7 @@ from vidmap.frontend.preparation.mapper_inputs import prepare_frame_sequence
 from vidmap.mapper.inputs import require_finalized_sqlite, sqlite_sidecar_paths
 from vidmap.repro.frontend import write_sqlite_summary_artifact
 from vidmap.utils.logging import progress_bars_enabled
+from vidmap.utils.seeding import COLMAP_FIXED_SEED
 
 if TYPE_CHECKING:
     from vidmap.frontend.pipeline import TrackingFrontendResult
@@ -92,6 +93,7 @@ def _verification_options(options, max_H_inlier_ratio):
             "max_num_trials": options.ransac_max_num_trials,
             "min_inlier_ratio": options.ransac_min_inlier_ratio,
             "max_error": options.ransac_max_error,
+            "random_seed": COLMAP_FIXED_SEED,
         },
     }
 

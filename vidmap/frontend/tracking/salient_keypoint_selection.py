@@ -9,8 +9,10 @@ from vidmap.frontend.tracking.sampling import kde_blind
 class SalientKeypointSelector:
     """Choose detector-proposed salient keypoints that complement RoMa certainty sampling."""
 
-    def __init__(self, options):
+    def __init__(self, options, *, generator: torch.Generator):
+        """``generator`` is a CPU generator that this selector consumes across keyframes."""
         self.options = options
+        self.generator = generator
 
     def _density_budget_scale(self, samples_needed: int) -> float:
         reference = max(1.0, float(self.options.salient_density_ref_kps))
@@ -35,7 +37,6 @@ class SalientKeypointSelector:
         *,
         occupied_count,
         current_size,
-        kf_id: int,
     ):
         """Return an input-aligned mask of candidates selected to start new tracks."""
         samples_needed = max(
@@ -76,11 +77,11 @@ class SalientKeypointSelector:
         density_threshold = (self.options.salient_density_ref_kps * 2 / 20000.0) * 10.0
         sampling_probability[candidate_density < max(1.0, density_threshold)] = 1e-7
 
-        torch.manual_seed(42 + kf_id)
         balanced_samples = torch.multinomial(
             sampling_probability,
             num_samples=num_samples,
             replacement=False,
+            generator=self.generator,
         )
 
         valid_indices = np.flatnonzero(valid_mask)

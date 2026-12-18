@@ -12,6 +12,7 @@ from huggingface_hub import PyTorchModelHubMixin
 from safetensors.torch import load_file
 
 from vidmap.utils.device import get_autocast_context
+from vidmap.utils.seeding import DEPTH_POSTPROCESSING, seeded_torch_rng
 
 
 def _dynamo_recompile_limits(limit: int) -> dict[str, int | bool]:
@@ -117,14 +118,16 @@ class Da3Inference(torch.nn.Module, PyTorchModelHubMixin):
                 )
 
     @torch.inference_mode()
-    def infer_windows(self, windows, *, batch_size: int, ref_view_strategy: str):
+    def infer_windows(self, windows, *, names, batch_size: int, ref_view_strategy: str):
+        """Infer depth for each window; ``names`` (one per window) key its random draws."""
         assert self.encoders is not None and 0 < len(windows) <= batch_size
+        assert len(names) == len(windows)
         assert all(image.shape == windows[0].shape for image in windows)
         device = self.device
         batch = torch.stack(windows).to(device, non_blocking=True).float()
         if len(windows) < batch_size:
             batch = torch.cat((batch, batch.new_zeros((batch_size - len(windows), *batch.shape[1:]))))
-        outputs = self._infer_batch(batch, count=len(windows), ref_view_strategy=ref_view_strategy)
+        outputs = self._infer_batch(batch, names=names, ref_view_strategy=ref_view_strategy)
         return [
             (
                 output["depth"].squeeze(0).squeeze(-1).cpu().numpy(),
@@ -134,7 +137,8 @@ class Da3Inference(torch.nn.Module, PyTorchModelHubMixin):
             for output in outputs
         ]
 
-    def _infer_batch(self, images, *, count, ref_view_strategy):
+    def _infer_batch(self, images, *, names, ref_view_strategy):
+        count = len(names)
         assert images.ndim == 5 and images.shape[2] == 3 and 0 < count <= images.shape[0]
 
         autocast_ctx, dtype = get_autocast_context(images.device)
@@ -162,15 +166,21 @@ class Da3Inference(torch.nn.Module, PyTorchModelHubMixin):
                         )
             anyview = self._neural(self.model.da3, images, ref_view_strategy)
             metric = self._neural(self.model.da3_metric, images, "saddle_balanced")
-            outputs = []
-            for index in range(count):
-                output = self.model.da3._process_mono_sky_estimation(self._window(anyview, index))
-                metric_output = self.model.da3_metric._process_mono_sky_estimation(self._window(metric, index))
-                output = self.model._apply_metric_scaling(output, metric_output)
-                output = self.model._apply_depth_alignment(output, metric_output)
-                output = self.model._handle_sky_regions(output, metric_output)
-                outputs.append(output)
-        return outputs
+            return [
+                self._postprocess_window(anyview, metric, index, image_name, device=images.device)
+                for index, image_name in enumerate(names)
+            ]
+
+    def _postprocess_window(self, anyview, metric, index, image_name, *, device):
+        # DA3's depth alignment and sky handling subsample pixels with
+        # torch.randperm/randint on the global generator. Seed them from
+        # the frame so its depth does not depend on batching or run.
+        with seeded_torch_rng(DEPTH_POSTPROCESSING, image_name, device=device):
+            output = self.model.da3._process_mono_sky_estimation(self._window(anyview, index))
+            metric_output = self.model.da3_metric._process_mono_sky_estimation(self._window(metric, index))
+            output = self.model._apply_metric_scaling(output, metric_output)
+            output = self.model._apply_depth_alignment(output, metric_output)
+            return self.model._handle_sky_regions(output, metric_output)
 
     def _neural(self, branch, images, strategy):
         features, auxiliary = branch.backbone(

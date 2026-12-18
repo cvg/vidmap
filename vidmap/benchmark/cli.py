@@ -42,7 +42,15 @@ def build_parser():
         action="store_true",
         help="Skip the final aggregate report; per-trajectory evaluation still runs.",
     )
-    parser.add_argument("--deterministic_frontend", action="store_true", default=argparse.SUPPRESS)
+    parser.add_argument(
+        "--deterministic_frontend",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=(
+            "Run single-threaded on the CPU, with deterministic PyTorch algorithms, so repeated runs match. In a "
+            "full run, also pass mapping.reproducibility.profile=byte_check for a single-threaded GP and BA."
+        ),
+    )
     parser.add_argument("--pre_geom_db_stop", action="store_true", default=argparse.SUPPRESS)
     parser.add_argument("--pre_geom_repro_dir", type=str, default=argparse.SUPPRESS)
     parser.add_argument(
@@ -127,7 +135,6 @@ def validate_stage_arguments(parser, args) -> None:
 
     frontend_only = {
         "--force-frontend": args.force_frontend,
-        "--deterministic_frontend": hasattr(args, "deterministic_frontend"),
         "--pre_geom_db_stop": hasattr(args, "pre_geom_db_stop"),
         "--pre_geom_repro_dir": hasattr(args, "pre_geom_repro_dir"),
     }
@@ -158,9 +165,7 @@ def config_from_args(args, overrides):
         if args.frontend_conf is None:
             args.frontend_conf = DEFAULT_FRONTEND_CONFIG
         from vidmap.configuration.build import build_frontend_config_from_args
-        from vidmap.repro.frontend_bootstrap import deterministic_config_patch
 
-        projected_cli_values = deterministic_config_patch() if getattr(args, "deterministic_frontend", False) else None
         runtime = {
             key: getattr(args, key)
             for key in (
@@ -173,7 +178,7 @@ def config_from_args(args, overrides):
         return build_frontend_config_from_args(
             args,
             overrides,
-            projected_cli_values={**(projected_cli_values or {}), **runtime},
+            projected_cli_values=runtime,
         )
 
     from vidmap.configuration.build import build_mapping_config_from_args
@@ -211,6 +216,14 @@ def frontend_config_for_mapping(args, mapping_conf, override_tokens=()):
     config_name = args.frontend_conf
     projected_cli_values = dataclasses.asdict(mapping_conf.selection)
     projected_cli_values["frontend_cache_root"] = mapping_conf.run.frontend_cache_root
+    if getattr(args, "deterministic_frontend", False):
+        projected_cli_values["deterministic_frontend"] = True
+        mapper = mapping_conf.pipeline.mapper
+        if mapper.gp.common.num_threads != 1 or mapper.ba.num_threads != 1:
+            logger.warning(
+                "--deterministic_frontend makes only the frontend repeatable; also pass "
+                "mapping.reproducibility.profile=byte_check for a repeatable mapper"
+            )
     frontend_conf = build_frontend_config(
         resolve_config_path(config_name, FRONTEND_CONFIG_DIR),
         source_name=config_name,
@@ -249,7 +262,7 @@ def render_final_evaluation(args, conf, frontend_conf):
     from vidmap.benchmark.report import build_evaluation_parser, render_reconstruction_report
     from vidmap.configuration.names import benchmark_config_pair_slug
 
-    output_name = args.name if hasattr(args, "name") else benchmark_config_pair_slug(frontend_conf.name, conf.name)
+    output_name = args.name if hasattr(args, "name") else benchmark_config_pair_slug(frontend_conf, conf.name)
     evaluation_argv = [
         "--dataset",
         args.dataset,
@@ -284,11 +297,7 @@ def main(argv=None):
     from vidmap.run_options import RunOptions
 
     run_options = RunOptions.from_namespace(args)
-    if (
-        args.frontend_only
-        and getattr(args, "deterministic_frontend", False)
-        and os.environ.get("VIDMAP_DETERMINISTIC_BOOTSTRAPPED") != "1"
-    ):
+    if getattr(args, "deterministic_frontend", False) and os.environ.get("VIDMAP_DETERMINISTIC_BOOTSTRAPPED") != "1":
         from vidmap.repro.frontend_bootstrap import deterministic_env
 
         env = dict(os.environ)
@@ -320,7 +329,7 @@ def main(argv=None):
 
     logger.info("pycolmap %s from %s", pycolmap.__version__, pycolmap.__file__)
 
-    if args.frontend_only and getattr(args, "deterministic_frontend", False):
+    if getattr(args, "deterministic_frontend", False):
         from vidmap.repro.frontend import apply_deterministic_runtime
 
         apply_deterministic_runtime()

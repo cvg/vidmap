@@ -17,6 +17,7 @@ from vidmap.mapper.options.view_graph import RAOptions
 from vidmap.mapper.replay.cache import ReplayCache
 from vidmap.mapper.replay.evidence.canonical import rotation_artifact, snapshot_images
 from vidmap.mapper.replay.evidence.stages import ra_summary
+from vidmap.utils.seeding import COLMAP_FIXED_SEED
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,7 @@ class RotationAverager:
 
     def solve(self, graph: pycolmap.PoseGraph, tracking_graph: pycolmap.PoseGraph) -> bool:
         options = pycolmap.RotationEstimatorOptions()
+        options.random_seed = COLMAP_FIXED_SEED
         options.ceres.loss_function_scale = np.rad2deg(self.options.video_tracking_huber_scale)
         options.refine_sensor_from_rig = False
         options.ceres.solver_options.max_num_iterations = self.options.max_iterations

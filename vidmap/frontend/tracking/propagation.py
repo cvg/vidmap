@@ -438,7 +438,6 @@ class StreamingTrackPropagator:
                 ).to(certainty.device)
             ] = 0
             transition = state.advance(
-                kf_id=len(accepted_positions) - 1,
                 matches=direct.matches,
                 certainty=certainty.to(state.device),
                 covariance=direct.covariance,
